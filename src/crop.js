@@ -1,0 +1,35 @@
+// Manual crop: four corners, four sides, a loupe while dragging, and a forced shape if wanted.
+import * as E from './engine.js'; import * as DB from './store.js';
+import { h, ib, btn, screen, layer, back, toast, oops, pick, icon } from './ui.js';
+import { FULL, SHAPES, sameQuad } from './geom.js'; import { isConvex } from './detect.js';
+export function show(p) {
+  return new Promise(async res => {
+    let q = structuredClone(p.edit.quad || FULL), shape = p.edit.shape, turn = 0, out = null, bm, box = { x: 0, y: 0, w: 1, h: 1 }, act = -1, last = 0, alive = true;
+    const cv = h('canvas'), ov = h('canvas', { class: 'over', tabindex: 0, 'aria-label': 'Crop corners. Tab to a corner, move it with the arrow keys.' }), stage = h('div', { class: 'stage crop' }, cv, ov), info = h('small', { class: 'res' });
+    const el = screen('dark cropper', h('header', { class: 'bartop' }, ib('close', 'Cancel crop', () => back()), h('h1', null, 'Crop'), info, h('span', { class: 'gap' }), btn('check', 'Done', () => { out = { quad: sameQuad(q, FULL, .003) ? null : q, shape }; back(); }, { class: 'main', id: 'cropdone' })), stage,
+      h('nav', { class: 'bar' }, btn('auto', 'Find edges', find, { id: 'find' }), btn('whole', 'Whole photo', () => { q = structuredClone(FULL); draw(); }, { id: 'whole' }), h('label', { class: 'b shape' }, icon('sheet'), pick(Object.fromEntries(Object.entries(SHAPES).map(([k, s]) => [k, s.name])), shape, v => { shape = v; draw(); }, 'shape'))));
+    layer(() => { alive = false; el.remove(); ro.disconnect(); res(out); });
+    const ro = new ResizeObserver(() => lay()); ro.observe(stage);
+    let W = p.w, H = p.h;
+    async function find() { try { const r = await E.detect(await DB.blobOf(p)); if (!alive) return; if (r.quad && r.conf > .35) { q = r.quad; draw(); if (r.conf < .7) toast('Not fully sure about these edges. Check the corners.'); } else toast('No separate page edges found. The whole photo is kept, or drag the corners.'); } catch { toast('Edge finding needs a browser with WebAssembly SIMD. Drag the corners instead.'); } }
+    function lay() { if (!bm) return; const R = stage.getBoundingClientRect(), d = devicePixelRatio || 1, pad = 22, s = Math.min((R.width - pad * 2) / bm.width, (R.height - pad * 2) / bm.height); box = { w: bm.width * s, h: bm.height * s }; box.x = (R.width - box.w) / 2; box.y = (R.height - box.h) / 2; for (const c of [cv, ov]) { c.width = R.width * d; c.height = R.height * d; } const x = cv.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(bm, box.x * d, box.y * d, box.w * d, box.h * d); draw(); }
+    const P = i => [box.x + q[i][0] * box.w, box.y + q[i][1] * box.h], M = i => { const a = P(i), b = P((i + 1) % 4); return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; };
+    function draw() {
+      const d = devicePixelRatio || 1, x = ov.getContext('2d'), ok = isConvex(q), C = ok ? '#ffd94a' : '#ff6b6b'; x.setTransform(d, 0, 0, d, 0, 0); x.clearRect(0, 0, ov.width, ov.height); const L = [0, 1, 2, 3].map(P);
+      x.fillStyle = 'rgba(8,9,14,.62)'; x.beginPath(); x.rect(box.x, box.y, box.w, box.h); L.forEach((a, i) => i ? x.lineTo(...a) : x.moveTo(...a)); x.closePath(); x.fill('evenodd');
+      x.strokeStyle = C; x.lineWidth = 2; x.beginPath(); L.forEach((a, i) => i ? x.lineTo(...a) : x.moveTo(...a)); x.closePath(); x.stroke();
+      for (let i = 0; i < 4; i++) { const m = M(i), a = P(i), b = P((i + 1) % 4), t = Math.atan2(b[1] - a[1], b[0] - a[0]); x.save(); x.translate(...m); x.rotate(t); x.fillStyle = C; x.beginPath(); x.roundRect(-15, -4, 30, 8, 4); x.fill(); x.restore(); }
+      L.forEach((a, i) => { x.beginPath(); x.arc(a[0], a[1], act === i ? 15 : 12, 0, 7); x.fillStyle = act === i ? C : '#fff'; x.fill(); x.lineWidth = 3; x.strokeStyle = C; x.stroke(); });
+      if (act >= 0 && act < 4 && dragging) loupe(x, q[act]);
+      const w = Math.max(...[[0, 1], [3, 2]].map(([a, b]) => Math.hypot((q[a][0] - q[b][0]) * W, (q[a][1] - q[b][1]) * H))), hh = Math.max(...[[0, 3], [1, 2]].map(([a, b]) => Math.hypot((q[a][0] - q[b][0]) * W, (q[a][1] - q[b][1]) * H))); info.textContent = `${Math.round(w)} × ${Math.round(hh)} px`;
+    }
+    function loupe(x, c) { const r = 58, R = stage.getBoundingClientRect(), a = [box.x + c[0] * box.w, box.y + c[1] * box.h], left = a[0] > R.width / 2, cx = left ? r + 14 : R.width - r - 14, cy = a[1] < r * 2 + 60 && (left ? a[0] < r * 2 + 60 : a[0] > R.width - r * 2 - 60) ? R.height - r - 14 : r + 14, z = 2.6 * box.w / bm.width, sw = r * 2 / z; x.save(); x.beginPath(); x.arc(cx, cy, r, 0, 7); x.fillStyle = '#000'; x.fill(); x.clip(); x.imageSmoothingEnabled = true; x.drawImage(bm, c[0] * bm.width - sw / 2, c[1] * bm.height - sw / 2, sw, sw, cx - r, cy - r, r * 2, r * 2);
+      x.strokeStyle = '#ffd94a'; x.lineWidth = 1.5; const i = act, k = 2.6; for (const j of [(i + 1) % 4, (i + 3) % 4]) { const b = P(j); x.beginPath(); x.moveTo(cx, cy); x.lineTo(cx + (b[0] - a[0]) * k, cy + (b[1] - a[1]) * k); x.stroke(); } x.restore(); x.beginPath(); x.arc(cx, cy, r, 0, 7); x.lineWidth = 3; x.strokeStyle = '#fff'; x.stroke(); }
+    let dragging = false, from, q0; const clamp = v => Math.min(1, Math.max(0, v)), at = e => { const R = stage.getBoundingClientRect(); return [e.clientX - R.left, e.clientY - R.top]; };
+    ov.addEventListener('pointerdown', e => { const c = at(e); let b = 1e9; act = -1; for (let i = 0; i < 4; i++) { const a = P(i), k = Math.hypot(a[0] - c[0], a[1] - c[1]); if (k < b) { b = k; act = i; } } for (let i = 0; i < 4; i++) { const a = M(i), k = Math.hypot(a[0] - c[0], a[1] - c[1]) + 6; if (k < b) { b = k; act = 4 + i; } } if (b > 54) { act = -1; draw(); return; } dragging = true; from = c; q0 = structuredClone(q); ov.setPointerCapture(e.pointerId); draw(); });
+    ov.addEventListener('pointermove', e => { if (!dragging) return; const c = at(e), dx = (c[0] - from[0]) / box.w, dy = (c[1] - from[1]) / box.h; if (act < 4) q[act] = [clamp(q0[act][0] + dx), clamp(q0[act][1] + dy)]; else { const i = act - 4, j = (i + 1) % 4; let ux = (q0[j][0] - q0[i][0]) * box.w, uy = (q0[j][1] - q0[i][1]) * box.h; const l = Math.hypot(ux, uy) || 1; ux /= l; uy /= l; const k = (c[0] - from[0]) * -uy + (c[1] - from[1]) * ux; for (const n of [i, j]) q[n] = [clamp(q0[n][0] - uy * k / box.w), clamp(q0[n][1] + ux * k / box.h)]; } draw(); });
+    const up = () => { if (!dragging) return; dragging = false; if (!isConvex(q)) { q = q0; toast('The corners cannot cross.'); } draw(); }; ov.addEventListener('pointerup', up); ov.addEventListener('pointercancel', up);
+    ov.addEventListener('keydown', e => { const k = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]; if (e.key === 'Tab' && !e.shiftKey && act < 3) { e.preventDefault(); act++; draw(); } else if (k && act >= 0 && act < 4) { e.preventDefault(); const s = e.shiftKey ? 10 : 1, n = structuredClone(q); n[act] = [clamp(n[act][0] + k[0] * s / box.w), clamp(n[act][1] + k[1] * s / box.h)]; if (isConvex(n)) q = n; draw(); } });
+    try { const r = await E.source(p); bm = r.bm; W = r.W; H = r.H; } catch (e) { oops(e); back(); return; } if (alive) lay();
+  });
+}
