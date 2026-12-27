@@ -11,11 +11,13 @@ export function choose(accept, multiple = true, capture) { return new Promise(r 
 export async function pageFromPhoto(doc, blob, o = {}) {
   blob = await E.normalise(blob); const src = await DB.addBlob(blob); let d = { quad: null, conf: 0 };
   if (o.mode !== 'photo') { try { d = await E.detect(blob); } catch (e) { console.warn(e); d.off = true; } } if (!d.W) { const s = await E.painter.call('size', { blob }); d.W = s.W; d.H = s.H; }
-  const good = d.quad && d.conf > .62, quad = good ? d.quad : null, filter = o.filter || (o.mode === 'photo' || (o.gallery && !quad) ? 'original' : o.mode === 'id' ? 'shadow' : S.set.filter), base = { kind: 'img', src, w: d.W, h: d.H, type: blob.type, flag: o.mode !== 'photo' && !good && !(o.gallery && !d.quad) ? 'check' : null };
+  const good = d.quad && d.conf > .62, quad = good ? tuck(d.quad) : null, filter = o.filter || (o.mode === 'photo' || (o.gallery && !quad) ? 'original' : o.mode === 'id' ? 'shadow' : S.set.filter), base = { kind: 'img', src, w: d.W, h: d.H, type: blob.type, flag: o.mode !== 'photo' && !good && !(o.gallery && !d.quad) ? 'check' : null };
   const parts = o.mode === 'book' ? halves(quad || [[0, 0], [1, 0], [1, 1], [0, 1]], d.W, d.H) : [quad], out = [];
   for (const q of parts) { const p = await DB.addPage(doc, { ...base, ...o.extra, edit: newEdit({ quad: q, filter, shape: o.shape || (o.mode === 'book' ? 'free' : 'auto') }) }, o.at == null ? null : o.at + out.length); await E.refreshThumb(p); out.push(p); }
   return out;
 }
+// Paper edges are never perfectly straight: stay 0.4 % inside them, so no line of table shows. Sides on the photo's border stay.
+function tuck(q) { const c = [0, 1].map(k => q.reduce((s, p) => s + p[k], 0) / 4), k = .992; return q.map(p => p.map((v, i) => v < .004 || v > .996 ? v : c[i] + (v - c[i]) * k)); }
 // An open book seen from above: cut at the fold, allowing for perspective
 function halves(q, W, H) {
   const m = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t], L = Math.hypot((q[3][0] - q[0][0]) * W, (q[3][1] - q[0][1]) * H), R = Math.hypot((q[2][0] - q[1][0]) * W, (q[2][1] - q[1][1]) * H), t = L / (L + R), wide = Math.hypot((q[1][0] - q[0][0]) * W, (q[1][1] - q[0][1]) * H) >= L;

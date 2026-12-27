@@ -5,7 +5,8 @@ Scans paper, ID cards and photos to PDF in the browser, at full resolution, with
 - `index.html`, `app.css`, `src/` are the app: plain JavaScript modules, no build step.
 - `src/detect.js` finds the page, `src/tone.js` holds the filters, `src/pdfout.js` writes PDFs without recompressing photos.
 - `nn/` holds the C sources of the two small WebAssembly modules in `src/wasm.js` and the script that converted the page-finding network.
-- `sw.js` keeps the offline copy. Change its version string with every release, or phones keep the old files.
+- `src/camera.js`, `src/follow.js` and `src/track.js` draw the live outline: a slow page finder corrected by a tracker that runs on every frame.
+- `sw.js` keeps the offline copy. Its two version strings are hashes of the app files and of `vendor/`; update the first with every release, or phones keep the old files.
 
 ## Licence
 

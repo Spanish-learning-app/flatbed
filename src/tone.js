@@ -56,12 +56,13 @@ export function analyse(px, W, H) {
   // overall range for the photo filters
   const tot = W * H, pc = q => { let t = 0; for (let i = 0; i < 256; i++) { t += hist[i]; if (t >= tot * q) return i; } return 255; };
   const lum = new Float32Array(n); for (let c = 0; c < n; c++) lum[c] = bg[c * 3] * .3 + bg[c * 3 + 1] * .586 + bg[c * 3 + 2] * .114;
-  return { w, h, bg, lum, lo, black: pc(.004), white: pc(.992), ref: clamp([...lum].sort((a, b) => a - b)[Math.floor(n * .9)] * 1.06, 150, 236) };
+  const cast = Math.hypot(pr - 1, pb - 1); // a slight tint is the lamp or the camera and is mostly removed; clearly coloured paper keeps its colour
+  return { w, h, bg, lum, lo, black: pc(.004), white: pc(.992), neutral: cast < .16 ? .8 : cast < .34 ? .8 - (cast - .16) * 3 : .26, ref: clamp([...lum].sort((a, b) => a - b)[Math.floor(n * .9)] * 1.06, 150, 236) * .4 + 240 * .6 };
 }
 // gains (rgb) + threshold per cell, for img.wasm
 export function buildMap(an, kind, strength) {
-  const { w, h, bg, lum, lo, ref } = an, n = w * h, M = new Float32Array(n * 4), T = 240;
-  for (let c = 0; c < n; c++) for (let k = 0; k < 3; k++) { const g = kind === 'light' ? ref / lum[c] : T / bg[c * 3 + k]; M[c * 4 + k] = Math.pow(clamp(g, .7, 4.5), strength); }
+  const { w, h, bg, lum, lo, ref, neutral } = an, n = w * h, M = new Float32Array(n * 4), T = 240;
+  for (let c = 0; c < n; c++) for (let k = 0; k < 3; k++) { const g = kind === 'light' ? ref / lum[c] * Math.pow(lum[c] / bg[c * 3 + k], neutral) : T / bg[c * 3 + k]; M[c * 4 + k] = Math.pow(clamp(g, .7, 4.5), strength); }
   const ink = new Float32Array(n); for (let c = 0; c < n; c++) ink[c] = clamp(lo[c] * T / lum[c], 0, T); const near = blur(spread(ink, w, h, 1, false), w, h, 1);
   for (let c = 0; c < n; c++) { const k = T - near[c]; M[c * 4 + 3] = T - (k < 26 ? 62 : clamp(k * .46, 40, 104)); }
   return M;

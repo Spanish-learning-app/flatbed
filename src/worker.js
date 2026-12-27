@@ -1,14 +1,17 @@
 // Off-screen work: finding pages and rendering them. One instance watches the camera, another renders.
 import { loadNet } from './net.js';
-import { detectStill, decode, squash } from './detect.js';
+import { detectStill, decode, squash, snap } from './detect.js';
 import { FULL, outSize, outMatrix, isPlain, sameQuad } from './geom.js';
 import { FILTERS, analyse, buildMap, curveFor } from './tone.js';
 import { drawMarksRotated } from './marks.js';
-import { WASM_IMG, WASM_NET, WASM_NET_FMA } from './wasm.js';
+import { WASM_IMG, WASM_NET, WASM_NET_FMA, WASM_TRACK } from './wasm.js';
+import { makeTracker } from './track.js';
 
 import { b64 } from './b64.js';
 
-let netP, imgP;
+let netP, imgP, trkP;
+const grab = {}; // one reusable canvas per use, so live frames do not create garbage
+function pixels(k, bm) { let g = grab[k]; if (!g || g[0].width !== bm.width || g[0].height !== bm.height) g = grab[k] = canvas(bm.width, bm.height); g[1].drawImage(bm, 0, 0); bm.close(); return g[1].getImageData(0, 0, g[0].width, g[0].height).data; }
 const net = () => netP ||= (async () => {
   const m = await import('../vendor/page-net.js'); return loadNet([b64(WASM_NET_FMA), b64(WASM_NET)], b64(m.default).buffer);
 })().catch(e => { netP = null; throw e; });
@@ -91,11 +94,14 @@ async function lossless(cv, grey) {
   await wr.close(); return { w, h, nc: n, bits: 8, plte: null, body: await out };
 }
 const api = {
-  async warm(m) { await (m.net ? net() : img()); return true; },
-  async frame(m) { // live camera frame: a 256×256 ImageBitmap
-    const f = await net(), [, x] = canvas(256, 256); x.drawImage(m.bm, 0, 0, 256, 256); m.bm.close(); const px = x.getImageData(0, 0, 256, 256).data, r = decode(f(px));
-    const sig = []; let sharp = 0; for (let y = 0; y < 16; y++) for (let k = 0; k < 16; k++) { let t = 0; for (let j = 4; j < 16; j += 8) for (let i = 4; i < 16; i += 8) t += px[((y * 16 + j) * 256 + k * 16 + i) * 4 + 1]; sig.push(t / 4); }
-    return { quad: r && r.quad, conf: r ? r.conf : 0, area: r ? r.area : 0, sig };
+  async warm(m) { if (m.net) { const f = await net(); if (m.run) f(new Uint8Array(262144)); } else await img(); return true; },
+  async frame(m) { // live camera frame, about 512 px: where is the page?
+    const w = m.bm.width, h = m.bm.height, f = await net(), px = pixels('net', m.bm), sq = squash(px, w, h), r = decode(f(sq));
+    const sig = new Array(256).fill(0); for (let y = 0, i = 1; y < 256; y++) for (let x = 0; x < 256; x++, i += 4) sig[(y >> 4) * 16 + (x >> 4)] += sq[i] / 256; // brightness of 16×16 areas
+    return { quad: r && snap(px, w, h, r.quad, .02).quad, conf: r ? r.conf : 0, area: r ? r.area : 0, sig };
+  },
+  async track(m) { // every camera frame, about 256 px: how did the picture move?
+    const w = m.bm.width, h = m.bm.height, f = await (trkP ||= makeTracker(b64(WASM_TRACK))); return f(pixels('trk', m.bm), w, h);
   },
   async detect(m) { // still photo, full accuracy
     const f = await net(), bm = await open(m.blob), W = bm.width, H = bm.height, [cv, x] = scaled(bm, 1100); bm.close();

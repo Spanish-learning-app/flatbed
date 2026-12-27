@@ -7,7 +7,7 @@ class Wk {
   fail(m) { for (const p of this.w.values()) p[1](new Error(m)); this.w.clear(); this.k?.terminate(); this.k = null; }
   call(op, m = {}, tr = []) { if (!this.k) this.boot(); return new Promise((a, b) => { const id = ++this.n; this.w.set(id, [a, b]); this.k.postMessage({ id, op, ...m }, tr); }); }
 }
-export const finder = new Wk(), painter = new Wk();
+export const finder = new Wk(), painter = new Wk(), tracker = new Wk();
 
 // HEIC photos (iPhone, some Samsung) are decoded once, without loss, because browsers cannot show them
 export async function normalise(file) {

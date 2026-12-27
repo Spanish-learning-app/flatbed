@@ -52,6 +52,32 @@ static inline __attribute__((always_inline)) void conv_(const float*in,int cib,i
 static void conv(const float*in,int cib,int W,int H,float*out,int cob,int oh,int ow,int k,int s,int act,const float*w,const float*b){
   if(k==1&&s==1)conv_(in,cib,W,H,out,cob,oh,ow,1,1,act,w,b);else if(k==3&&s==1)conv_(in,cib,W,H,out,cob,oh,ow,3,1,act,w,b);else conv_(in,cib,W,H,out,cob,oh,ow,k,s,act,w,b);
 }
+
+#ifdef RELAXED
+// a: input quantised to 0..127 (zero point zp), 4 bytes per pixel and channel group. w: int8 [ob][ib][o4][i4]
+#define D8(n) a##n=wasm_i32x4_relaxed_dot_i8x16_i7x16_add(w0,wasm_v128_load32_splat(ip+(n)*4),a##n);
+static void conv8(const float*in,int cib,long N,float*out,int cob,int act,const int8_t*w,const float*sc,const float*b,uint8_t*q){
+  long n4=(long)cib*N; V lo=wasm_f32x4_const_splat(0),hi=lo; for(long j=0;j<n4;j++){V v=LD(in+j*4);lo=wasm_f32x4_pmin(lo,v);hi=wasm_f32x4_pmax(hi,v);}
+  float l[4],h[4];ST(l,lo);ST(h,hi);float mn=0,mx=1e-6f;for(int i=0;i<4;i++){if(l[i]<mn)mn=l[i];if(h[i]>mx)mx=h[i];}
+  int zp=0;float s=mx/127.f;if(mn<0){s=(mx-mn)/126.f;zp=(int)(-mn/s+.5f);if(zp>126)zp=126;if(mx/s+zp>127)s=mx/(127-zp);}
+  V inv=wasm_f32x4_splat(1/s),Z=wasm_f32x4_splat((float)zp+.5f);
+  long j=0;for(;j+4<=n4;j+=4){V r[4];for(int k=0;k<4;k++)r[k]=wasm_i32x4_trunc_sat_f32x4(MLA(Z,LD(in+(j+k)*4),inv));
+    V x=wasm_u8x16_narrow_i16x8(wasm_i16x8_narrow_i32x4(r[0],r[1]),wasm_i16x8_narrow_i32x4(r[2],r[3]));ST(q+j*4,wasm_u8x16_min(x,wasm_i8x16_const_splat(127)));}
+  for(;j<n4;j++){float t[4];ST(t,MLA(Z,LD(in+j*4),inv));for(int k=0;k<4;k++){int v=(int)t[k];q[j*4+k]=v<0?0:v>127?127:v;}}
+  for(int ob=0;ob<cob;ob++,w+=(long)cib*16,b+=4,sc+=4){float*o=out+(long)ob*N*4;
+    int32_t sum[4]={0,0,0,0};if(zp)for(int ib=0;ib<cib;ib++)for(int o4=0;o4<4;o4++)for(int i=0;i<4;i++)sum[o4]+=w[ib*16+o4*4+i];
+    V base=wasm_i32x4_make(-zp*sum[0],-zp*sum[1],-zp*sum[2],-zp*sum[3]),S=wasm_f32x4_mul(LD(sc),wasm_f32x4_splat(s)),B=LD(b);
+    #define OUT(n) ST(o+(n)*4,act_(MLA(B,wasm_f32x4_convert_i32x4(a##n),S),act));
+    long x=0;for(;x+8<=N;x+=8,o+=32){V a0=base,a1=base,a2=base,a3=base,a4=base,a5=base,a6=base,a7=base;const int8_t*wp=w;const uint8_t*ip=q+x*4;
+      for(int ib=0;ib<cib;ib++,wp+=16,ip+=N*4){V w0=LD(wp);D8(0)D8(1)D8(2)D8(3)D8(4)D8(5)D8(6)D8(7)}
+      OUT(0)OUT(1)OUT(2)OUT(3)OUT(4)OUT(5)OUT(6)OUT(7)}
+    for(;x<N;x++,o+=4){V a0=base;const int8_t*wp=w;const uint8_t*ip=q+x*4;for(int ib=0;ib<cib;ib++,wp+=16,ip+=N*4){V w0=LD(wp);D8(0)}OUT(0)}
+  }
+}
+// int8 weights arrive as [i4][o4]; the dot kernel wants [o4][i4]
+EXP void prep8(const Op*ops,int n,int8_t*q){for(int i=0;i<n;i++){const Op*p=ops+i;if(p->t!=1||p->k!=1)continue;long c=(long)((p->co+3)/4)*((p->ci+3)/4);int8_t*w=q+p->wo;
+  for(long j=0;j<c;j++,w+=16){V x=LD(w);ST(w,wasm_i8x16_shuffle(x,x,0,4,8,12,1,5,9,13,2,6,10,14,3,7,11,15));}}}
+#endif
 static void dw(const float*in,int cb,int h,int w,int p,int d,float*out,int oh,int ow,int k,int s,int act,const float*wt,const float*b){
   long plane=(long)w*h*4;
   for(int c=0;c<cb;c++,wt+=k*k*4,b+=4){float*o=out+(long)c*ow*oh*4;const float*I=in+c*plane;V bias=LD(b);
@@ -69,10 +95,14 @@ EXP void unpack(const Op*ops,int n,const int8_t*q,const float*sc,float*wf){
     int cob=(p->co+3)/4,per=p->t==1?((p->ci+3)/4)*p->k*p->k*4:p->k*p->k;const int8_t*s=q+p->wo;float*d=wf+p->wo;const float*S=sc+p->so;
     for(int o=0;o<cob;o++,S+=4)for(int j=0;j<per;j++,s+=4,d+=4){d[0]=s[0]*S[0];d[1]=s[1]*S[1];d[2]=s[2]*S[2];d[3]=s[3]*S[3];}}
 }
-EXP void run(const Op*ops,int n,float*m,const float*wf,const float*bi,float*tmp){
+EXP void run(const Op*ops,int n,float*m,const float*wf,const float*bi,float*tmp,const int8_t*w8,const float*sc){
   for(int i=0;i<n;i++){const Op*p=ops+i;const float*a=m+p->a,*b=m+p->b;float*o=m+p->o;int cb=(p->ci+3)/4;long N=(long)cb*p->h*p->w;
     switch(p->t){
-      case 1:{int W,H;const float*x=padIn(a,cb,p->h,p->w,p->p,tmp,&W,&H);conv(x,cb,W,H,o,(p->co+3)/4,p->oh,p->ow,p->k,p->s,p->act,wf+p->wo,bi+p->so);break;}
+      case 1:{
+#ifdef RELAXED
+        if(p->k==1){conv8(a,cb,(long)p->h*p->w,o,(p->co+3)/4,p->act,w8+p->wo,sc+p->so,bi+p->so,(uint8_t*)tmp);break;}
+#endif
+        int W,H;const float*x=padIn(a,cb,p->h,p->w,p->p,tmp,&W,&H);conv(x,cb,W,H,o,(p->co+3)/4,p->oh,p->ow,p->k,p->s,p->act,wf+p->wo,bi+p->so);break;}
       case 2:dw(a,cb,p->h,p->w,p->p,p->d,o,p->oh,p->ow,p->k,p->s,p->act,wf+p->wo,bi+p->so);break;
       case 5:for(long j=0;j<N;j++,a+=4,b+=4,o+=4)ST(o,wasm_f32x4_add(LD(a),LD(b)));break;
       case 7:{int S=p->h*p->w;V d=wasm_f32x4_splat(1.f/S);for(int c=0;c<cb;c++,o+=4){V v=wasm_f32x4_const_splat(0);for(int j=0;j<S;j++,a+=4)v=wasm_f32x4_add(v,LD(a));ST(o,wasm_f32x4_mul(v,d));}break;}
